@@ -1,0 +1,166 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SolMemo — Solana Token Due-Diligence Agent</title>
+<meta name="description" content="Ask about any Solana token. SolMemo gathers CoinGecko + onchain pool data and writes a grounded due-diligence memo: why it moved, liquidity, dilution and risks.">
+<style>
+:root{--bg:#0b0f17;--card:#121a29;--line:#22304a;--txt:#e8eef8;--mut:#93a4bd;--acc:#14f195;--acc2:#9945ff;--warn:#ffb020;--bad:#ff5470}
+*{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:radial-gradient(900px 500px at 80% -10%,#2a1650,transparent),var(--bg);color:var(--txt)}
+.wrap{max-width:1080px;margin:auto;padding:28px 18px 60px}
+h1{font-size:42px;margin:6px 0}h1 span{background:linear-gradient(90deg,var(--acc),var(--acc2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.sub{color:var(--mut);max-width:760px;line-height:1.55}.badge{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:4px 12px;color:var(--acc);font-size:12px;letter-spacing:.08em}
+.ask{display:flex;gap:10px;margin:22px 0 10px;flex-wrap:wrap}
+.ask input{flex:1;min-width:260px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;color:var(--txt);font-size:16px}
+button{background:linear-gradient(90deg,var(--acc),#00c2ff);border:0;border-radius:14px;padding:16px 22px;font-weight:800;cursor:pointer;color:#04120b}
+button.ghost{background:var(--card);color:var(--txt);border:1px solid var(--line)}
+.chips{display:flex;gap:8px;flex-wrap:wrap}.chip{background:#16223a;border:1px solid var(--line);color:var(--mut);padding:8px 14px;border-radius:99px;cursor:pointer;font-size:13px}
+.grid{display:grid;grid-template-columns:320px 1fr;gap:16px;margin-top:20px}@media(max-width:820px){.grid{grid-template-columns:1fr}h1{font-size:32px}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px}
+.card h3{margin:0 0 12px;font-size:13px;letter-spacing:.1em;color:var(--mut);text-transform:uppercase}
+.step{padding:9px 0;border-bottom:1px dashed var(--line);color:var(--mut);font-size:14px}.step b{color:var(--txt)}.step .ok{color:var(--acc)}
+.score{font-size:56px;font-weight:900}.verdict{font-weight:800}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:14px 0}
+.kv div{background:#0e1626;border:1px solid var(--line);border-radius:12px;padding:12px}.kv small{color:var(--mut);display:block}.kv b{font-size:17px}
+.pos{color:var(--acc)}.neg{color:var(--bad)}li{margin:7px 0;line-height:1.5;color:#cdd9ec}
+a{color:#5eead4}footer{color:var(--mut);margin-top:28px;font-size:13px;line-height:1.6}
+textarea{width:100%;height:150px;background:#0e1626;color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:12px}
+.err{color:var(--bad)}
+</style></head><body><div class="wrap">
+<span class="badge">AI AGENT · SOLANA · COINGECKO DATA</span>
+<h1>Sol<span>Memo</span></h1>
+<p class="sub">Ask about any Solana token — ticker, name, or mint address. The agent resolves the token, pulls live CoinGecko market data and Solana DEX pools, compares it with the Solana ecosystem, and writes a due-diligence memo where <b>every number is traceable to its source</b>. No invented figures, no trading, no wallet.</p>
+
+<div class="ask"><input id="q" placeholder="e.g. Why did JUP move?  ·  BONK  ·  paste a Solana mint address" value="JUP">
+<button id="run">Run agent</button><button class="ghost" id="brief">Autonomous market brief</button></div>
+<div class="chips" id="chips"></div>
+
+<div class="grid">
+<div class="card"><h3>Agent trace</h3><div id="trace"><div class="step">Idle. Give the agent a token.</div></div>
+<h3 style="margin-top:20px">Recent memos</h3><div id="hist" class="step">—</div></div>
+<div class="card" id="out"><h3>Memo</h3><p class="sub">Your grounded memo will appear here: verdict, why it moved, liquidity, dilution, risks and sources.</p></div>
+</div>
+
+<footer>Data provided by <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener">CoinGecko</a> (markets, search, coin detail) and CoinGecko onchain / GeckoTerminal (Solana pools). Read-only research tooling, not financial advice. Verify mint addresses before any transaction.</footer>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const fmt$=v=>v==null||isNaN(v)?'—':'$'+Number(v).toLocaleString('en-US',{maximumFractionDigits:v<1?6:2,notation:Math.abs(v)>=1e6?'compact':'standard'});
+const pct=v=>v==null||isNaN(v)?'—':(v>=0?'+':'')+Number(v).toFixed(2)+'%';
+const cls=v=>v>=0?'pos':'neg';
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let traceEl=$('trace');
+function step(t,done){const d=document.createElement('div');d.className='step';d.innerHTML=(done?'<span class="ok">●</span> ':'○ ')+t;traceEl.appendChild(d);return d}
+async function jget(u){const r=await fetch(u);if(!r.ok)throw new Error('HTTP '+r.status+' — '+u.split('?')[0]);return r.json()}
+const CG='https://api.coingecko.com/api/v3', GT='https://api.geckoterminal.com/api/v2';
+let lastMemo='';
+
+async function resolve(q){
+  q=q.trim().replace(/why did|move\??|analy[sz]e|check|token/gi,'').trim();
+  if(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(q)) return {address:q};
+  const s=await jget(`${CG}/search?query=${encodeURIComponent(q)}`);
+  const coins=(s.coins||[]);
+  if(!coins.length) throw new Error('No CoinGecko coin found for "'+q+'"');
+  const exact=coins.find(c=>c.symbol.toLowerCase()===q.toLowerCase())||coins[0];
+  return {id:exact.id,name:exact.name,symbol:exact.symbol};
+}
+
+async function runAgent(){
+  const q=$('q').value; traceEl.innerHTML=''; $('out').innerHTML='<h3>Memo</h3><p class="sub">Agent working…</p>';
+  try{
+    let s=step('Resolving token identity…');
+    const r=await resolve(q); s.innerHTML='<span class="ok">●</span> Resolved: <b>'+esc(r.id||r.address)+'</b>';
+
+    let coin=null,market=null,mint=r.address||null;
+    if(r.id){
+      s=step('Fetching CoinGecko market + coin detail…');
+      const [m,c]=await Promise.all([
+        jget(`${CG}/coins/markets?vs_currency=usd&ids=${r.id}&sparkline=true&price_change_percentage=1h,24h,7d`),
+        jget(`${CG}/coins/${r.id}?localization=false&tickers=false&market_data=true&community_data=false&developer_data=false&sparkline=false`)]);
+      market=m[0]; coin=c; mint=(c.platforms&&c.platforms.solana)||mint;
+      s.innerHTML='<span class="ok">●</span> Market data: <b>'+esc(market.name)+' ('+esc(market.symbol.toUpperCase())+')</b> '+fmt$(market.current_price);
+    }
+    let pools=[];
+    if(mint){
+      s=step('Reading Solana DEX pools (GeckoTerminal)…');
+      try{const p=await jget(`${GT}/networks/solana/tokens/${mint}/pools`);pools=(p.data||[]).slice(0,8);
+        s.innerHTML='<span class="ok">●</span> Solana pools found: <b>'+pools.length+'</b>';}
+      catch(e){s.innerHTML='○ Pool lookup unavailable ('+esc(e.message)+')'}
+    }
+    s=step('Benchmarking vs Solana ecosystem…');
+    let eco=[];try{eco=await jget(`${CG}/coins/markets?vs_currency=usd&category=solana-ecosystem&order=market_cap_desc&per_page=100&page=1&price_change_percentage=24h`)}catch(e){}
+    const changes=eco.map(x=>x.price_change_percentage_24h).filter(x=>x!=null).sort((a,b)=>a-b);
+    const median=changes.length?changes[Math.floor(changes.length/2)]:null;
+    s.innerHTML='<span class="ok">●</span> Ecosystem median 24h: <b>'+pct(median)+'</b> ('+changes.length+' tokens)';
+    s=step('Writing grounded memo…',true);
+    renderMemo({market,coin,mint,pools,median});
+    saveHist(market?market.symbol.toUpperCase():(mint||q));
+  }catch(e){$('out').innerHTML='<h3>Memo</h3><p class="err">'+esc(e.message)+'</p><p class="sub">CoinGecko public API is rate-limited; wait a minute and run again, or try a ticker like JUP / BONK / PYTH.</p>'}
+}
+
+function renderMemo({market:m,coin,mint,pools,median}){
+  if(!m){$('out').innerHTML='<h3>Memo</h3><p class="sub">Mint <code>'+esc(mint)+'</code> is not listed on CoinGecko markets yet. Pools found: '+pools.length+'. Treat unlisted tokens as maximum risk: verify liquidity and authorities onchain before touching it.</p>'+poolTable(pools);return}
+  const turn=m.market_cap?m.total_volume/m.market_cap*100:null;
+  const fdvRatio=m.fully_diluted_valuation&&m.market_cap?m.fully_diluted_valuation/m.market_cap:null;
+  const reserve=pools.reduce((a,p)=>a+(parseFloat(p.attributes.reserve_in_usd)||0),0);
+  const risks=[];
+  if(turn!=null&&turn<1)risks.push('Thin turnover: 24h volume is only '+turn.toFixed(2)+'% of market cap — exits may slip.');
+  if(turn!=null&&turn>150)risks.push('Extreme turnover ('+turn.toFixed(0)+'% of market cap) — possible wash trading or a news spike.');
+  if(fdvRatio&&fdvRatio>3)risks.push('Heavy future dilution: FDV is '+fdvRatio.toFixed(1)+'× market cap.');
+  if(m.ath_change_percentage<-90)risks.push('Down '+Math.abs(m.ath_change_percentage).toFixed(1)+'% from ATH — long-tail drawdown territory.');
+  if(reserve&&reserve<50000)risks.push('DEX pool reserves total only '+fmt$(reserve)+' across top pools.');
+  if(!mint)risks.push('No Solana mint found on CoinGecko platforms — verify this is really the Solana asset.');
+  if(!risks.length)risks.push('No mechanical red flags from turnover, dilution, drawdown or pool depth. That is not a safety guarantee.');
+  let score=50;
+  score+=Math.max(-20,Math.min(20,(m.price_change_percentage_7d_in_currency||0)/2));
+  if(turn>5&&turn<80)score+=12; if(turn!=null&&turn<1)score-=15;
+  if(fdvRatio&&fdvRatio>3)score-=12; if(reserve>1000000)score+=10; if(m.ath_change_percentage<-90)score-=8;
+  score=Math.max(0,Math.min(100,Math.round(score)));
+  const verdict=score>=65?'Constructive — data supports a closer look':score>=45?'Neutral — mixed signals, size carefully':'Cautious — mechanical risks dominate';
+  const rel=median!=null&&m.price_change_percentage_24h!=null?m.price_change_percentage_24h-median:null;
+  const why=`24h ${pct(m.price_change_percentage_24h)} vs Solana-ecosystem median ${pct(median)} (${rel==null?'—':(rel>=0?'outperforming by ':'underperforming by ')+Math.abs(rel).toFixed(2)+' pts'}). Momentum chain 1h ${pct(m.price_change_percentage_1h_in_currency)} → 24h ${pct(m.price_change_percentage_24h)} → 7d ${pct(m.price_change_percentage_7d_in_currency)}; turnover ${turn==null?'—':turn.toFixed(2)+'%'} of market cap ${turn>20?'says real flow, not a stale quote':turn<1?'says the move happened on thin flow':'is unremarkable'}.`;
+  lastMemo=`# SolMemo — ${m.name} (${m.symbol.toUpperCase()})\nVerdict ${score}/100: ${verdict}\nPrice ${fmt$(m.current_price)} · MCap ${fmt$(m.market_cap)} · 24h vol ${fmt$(m.total_volume)} · FDV ${fmt$(m.fully_diluted_valuation)}\nWhy it moved: ${why}\nRisks: ${risks.join(' ')}\nMint: ${mint||'—'}\nSources: CoinGecko markets/coin detail + GeckoTerminal Solana pools. Not financial advice.`;
+  $('out').innerHTML=`<h3>Memo · ${esc(m.name)} (${esc(m.symbol.toUpperCase())})</h3>
+  <div class="score">${score}<small style="font-size:18px;color:var(--mut)">/100</small></div><div class="verdict">${verdict}</div>
+  <div class="kv">
+   <div><small>Price</small><b>${fmt$(m.current_price)}</b></div>
+   <div><small>24h</small><b class="${cls(m.price_change_percentage_24h)}">${pct(m.price_change_percentage_24h)}</b></div>
+   <div><small>7d</small><b class="${cls(m.price_change_percentage_7d_in_currency)}">${pct(m.price_change_percentage_7d_in_currency)}</b></div>
+   <div><small>Market cap</small><b>${fmt$(m.market_cap)}</b></div>
+   <div><small>24h volume</small><b>${fmt$(m.total_volume)}</b></div>
+   <div><small>Turnover</small><b>${turn==null?'—':turn.toFixed(2)+'%'}</b></div>
+   <div><small>FDV / MCap</small><b>${fdvRatio?fdvRatio.toFixed(2)+'×':'—'}</b></div>
+   <div><small>From ATH</small><b class="neg">${pct(m.ath_change_percentage)}</b></div>
+   <div><small>DEX reserves (top pools)</small><b>${reserve?fmt$(reserve):'—'}</b></div>
+  </div>
+  <h3>Why it moved</h3><p style="line-height:1.6">${why}</p>
+  <h3>Risks the agent flags</h3><ul>${risks.map(r=>'<li>'+esc(r)+'</li>').join('')}</ul>
+  ${poolTable(pools)}
+  <p class="sub">Solana mint: <code>${esc(mint||'—')}</code><br>
+  Sources: <a target="_blank" rel="noopener" href="https://www.coingecko.com/en/coins/${esc(m.id)}">CoinGecko coin page</a> · <a target="_blank" rel="noopener" href="https://www.geckoterminal.com/solana/tokens/${esc(mint||'')}">GeckoTerminal pools</a> · Data provided by CoinGecko.</p>
+  <textarea id="memoTxt" readonly>${esc(lastMemo)}</textarea>
+  <p><button class="ghost" onclick="navigator.clipboard.writeText(document.getElementById('memoTxt').value);this.textContent='Copied'">Copy memo (Markdown)</button></p>`;
+}
+function poolTable(pools){
+  if(!pools.length)return '';
+  return '<h3>Top Solana pools</h3><ul>'+pools.slice(0,5).map(p=>{const a=p.attributes;return '<li><b>'+esc(a.name)+'</b> — reserves '+fmt$(parseFloat(a.reserve_in_usd))+' · 24h vol '+fmt$(parseFloat(a.volume_usd&&a.volume_usd.h24))+' · <a target="_blank" rel="noopener" href="https://www.geckoterminal.com/solana/pools/'+esc(a.address)+'">pool</a></li>'}).join('')+'</ul>';
+}
+async function brief(){
+  traceEl.innerHTML='';$('out').innerHTML='<h3>Autonomous brief</h3><p class="sub">Scanning…</p>';
+  try{
+    let s=step('Scanning trending Solana pools…');
+    const tp=await jget(`${GT}/networks/solana/trending_pools?page=1`);
+    s.innerHTML='<span class="ok">●</span> Trending pools: <b>'+(tp.data||[]).length+'</b>';
+    s=step('Scanning ecosystem movers…');
+    const eco=await jget(`${CG}/coins/markets?vs_currency=usd&category=solana-ecosystem&order=market_cap_desc&per_page=100&page=1&price_change_percentage=24h`);
+    const movers=[...eco].filter(x=>x.market_cap>1e7).sort((a,b)=>Math.abs(b.price_change_percentage_24h)-Math.abs(a.price_change_percentage_24h)).slice(0,5);
+    s.innerHTML='<span class="ok">●</span> Brief written from live data';
+    $('out').innerHTML='<h3>Autonomous market brief</h3><p class="sub">Generated '+new Date().toLocaleString()+' from CoinGecko + GeckoTerminal. Not financial advice.</p><h3>Biggest ecosystem movers (>$10M mcap)</h3><ul>'+
+      movers.map(x=>'<li><b>'+esc(x.symbol.toUpperCase())+'</b> <span class="'+cls(x.price_change_percentage_24h)+'">'+pct(x.price_change_percentage_24h)+'</span> · mcap '+fmt$(x.market_cap)+' · vol '+fmt$(x.total_volume)+'</li>').join('')+
+      '</ul><h3>Trending Solana pools</h3><ul>'+(tp.data||[]).slice(0,5).map(p=>'<li><b>'+esc(p.attributes.name)+'</b> — reserves '+fmt$(parseFloat(p.attributes.reserve_in_usd))+'</li>').join('')+'</ul>';
+  }catch(e){$('out').innerHTML='<h3>Brief</h3><p class="err">'+esc(e.message)+'</p>'}
+}
+function saveHist(sym){let h=JSON.parse(localStorage.getItem('solmemo')||'[]');h.unshift(sym+' · '+new Date().toLocaleTimeString());h=h.slice(0,6);localStorage.setItem('solmemo',JSON.stringify(h));$('hist').innerHTML=h.map(esc).join('<br>')}
+$('hist').innerHTML=(JSON.parse(localStorage.getItem('solmemo')||'[]').map(esc).join('<br>')||'—');
+['JUP','BONK','PYTH','RAY','Why did WIF move?'].forEach(t=>{const c=document.createElement('span');c.className='chip';c.textContent=t;c.onclick=()=>{$('q').value=t;runAgent()};$('chips').appendChild(c)});
+$('run').onclick=runAgent;$('brief').onclick=brief;
+$('q').addEventListener('keydown',e=>{if(e.key==='Enter')runAgent()});
+runAgent();
+</script></body></html>
